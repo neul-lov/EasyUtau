@@ -586,8 +586,14 @@ namespace EasyUtau.Engine {
             var dir = Path.GetDirectoryName(Path.GetFullPath(path));
             Directory.CreateDirectory(dir);
             var tmp = Path.Combine(dir, "." + Path.GetFileName(path) + ".easyutau-tmp");
-            File.WriteAllText(tmp, text, new UTF8Encoding(false));
-            File.Move(tmp, path, true);
+            try {
+                File.WriteAllText(tmp, text, new UTF8Encoding(false));
+                File.Move(tmp, path, true);
+            } catch {
+                // 디스크가 차거나 권한이 없을 때 숨은 임시 파일이 남지 않게 한다.
+                try { File.Delete(tmp); } catch { }
+                throw;
+            }
             project.Saved = true;
             MarkSaved();
         }
@@ -788,6 +794,10 @@ namespace EasyUtau.Engine {
             if (string.IsNullOrEmpty(path)) {
                 throw new InvalidOperationException("저장할 곳을 골라 주세요");
             }
+            if (exportErrors != null) {
+                // 앞 내보내기가 끝나기 전에 또 시작하면 오류 모음이 바뀌고 같은 파일을 지울 수 있다.
+                throw new InvalidOperationException("이미 내보내는 중이에요. 끝난 뒤에 다시 해 주세요");
+            }
             Stop();
             DocManager.Inst.FlushValidation();
             var id = req["id"]?.DeepClone();
@@ -797,7 +807,14 @@ namespace EasyUtau.Engine {
                 File.Delete(path);
             }
             WhenPhonemized(() => {
-                Task task = PlaybackManager.Inst.RenderMixdown(Project, path);
+                Task task;
+                try {
+                    task = PlaybackManager.Inst.RenderMixdown(Project, path);
+                } catch (Exception e) {
+                    exportErrors = null;
+                    Reply(id, new JsonObject { ["ok"] = false, ["error"] = Protocol.Describe(e) });
+                    return;
+                }
                 task.ContinueWith(t => Program.Loop.Post(() => {
                     exportErrors = null;
                     if (t.IsFaulted) {

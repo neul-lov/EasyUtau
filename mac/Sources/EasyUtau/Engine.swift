@@ -205,6 +205,8 @@ final class Engine: @unchecked Sendable {
     private let lock = NSLock()
     private var nextID = 1
     private var waiting: [Int: CheckedContinuation<[String: Any], Error>] = [:]
+    /// 엔진이 꺼진 뒤에는 새 명령을 기다리지 않는다 (lock 안에서 읽고 쓴다).
+    private var exited = false
     private var log: FileHandle?
 
     /// 엔진 알림 (메인 스레드에서 부른다): 이름, 내용
@@ -220,6 +222,12 @@ final class Engine: @unchecked Sendable {
         try? fm.createDirectory(at: Self.cacheDir, withIntermediateDirectories: true)
         fm.createFile(atPath: Self.logURL.path, contents: nil)
         log = try? FileHandle(forWritingTo: Self.logURL)
+
+        // 엔진이 갑자기 꺼진 뒤 파이프에 쓰면 SIGPIPE로 앱이 같이 꺼진다. 무시하고 쓰기 오류로 받는다.
+        signal(SIGPIPE, SIG_IGN)
+        lock.lock()
+        exited = false
+        lock.unlock()
 
         let p = Process()
         p.executableURL = host.appendingPathComponent(Self.exeName)
@@ -253,6 +261,7 @@ final class Engine: @unchecked Sendable {
             stdout.fileHandleForReading.readabilityHandler = nil
             stderr.fileHandleForReading.readabilityHandler = nil
             self.lock.lock()
+            self.exited = true
             let pending = self.waiting
             self.waiting.removeAll()
             self.lock.unlock()
@@ -316,6 +325,11 @@ final class Engine: @unchecked Sendable {
         guard let input else { throw Failure.message("엔진이 켜져 있지 않아요") }
         return try await withCheckedThrowingContinuation { c in
             lock.lock()
+            if exited {
+                lock.unlock()
+                c.resume(throwing: Failure.message("엔진이 꺼졌어요"))
+                return
+            }
             let id = nextID
             nextID += 1
             waiting[id] = c
